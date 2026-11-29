@@ -16,7 +16,7 @@ const crypto  = require("crypto");
 const app     = express();
 
 const SERVICE_NAME = "odoo-ai-connector";
-const VERSION      = "v3.8.3-zadarma-phone-field-fix";
+const VERSION      = "v3.8.4-security";
 
 // ── CONFIG ──────────────────────────────────────────────────────────────────
 const ODOO_BASE_URL           = (process.env.ODOO_BASE_URL || "").replace(/\/+$/, "");
@@ -52,10 +52,16 @@ const cacheCleanupTimer = setInterval(() => {
 cacheCleanupTimer.unref();
 
 // ── MIDDLEWARE ───────────────────────────────────────────────────────────────
+// Authenticate privileged API paths before parsing large bodies.
+app.use((req,res,next)=>{
+  if(req.path.startsWith('/sat/') || ['/test/nota','/lead/analyze','/lead/analyze-and-create'].includes(req.path))return satAuth(req,res,()=>satRateLimit(req,res,next));
+  next();
+});
 app.use(express.json({ limit: "20mb" }));
 app.use(express.urlencoded({ extended: true, limit: "20mb" }));
 app.use((req, res, next) => {
-  res.header("Access-Control-Allow-Origin", "*");
+  res.header("X-Content-Type-Options", "nosniff");
+  res.header("Cache-Control", "no-store");
   res.header("Access-Control-Allow-Headers", "Origin, X-Requested-With, Content-Type, Accept");
   res.header("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
   if (req.method === "OPTIONS") return res.sendStatus(200);
@@ -68,6 +74,7 @@ app.get("/health", (req, res) => res.json({
   gemini:           !!GEMINI_API_KEY,
   whisper_fallback: !!OPENAI_API_KEY,
   odoo:             !!(ODOO_BASE_URL && ODOO_API_KEY),
+  security: { privileged_auth: true, webhook_signature_required: true, zadarma_secret_configured: !!process.env.ZADARMA_API_SECRET },
 }));
 
 app.get("/", (req, res) => res.json({
@@ -983,7 +990,21 @@ app.get("/webhooks/zadarma/notify_record", (req, res) => {
   return res.json({ ok: true, service: SERVICE_NAME, version: VERSION });
 });
 
-app.post("/webhooks/zadarma/notify_record", async (req, res) => {
+function zadarmaAuth(req,res,next){
+  if(req.query.zd_echo!==undefined)return next();
+  const secret=process.env.ZADARMA_API_SECRET||'';
+  if(!secret)return res.status(503).json({ok:false,error:'webhook_auth_not_configured'});
+  const b=req.body||{},event=String(b.event||'').toUpperCase();
+  if(!['NOTIFY_END','NOTIFY_RECORD'].includes(event))return res.json({ok:true,skipped:true});
+  const fields=event==='NOTIFY_RECORD'?['pbx_call_id','call_id_with_rec']:['caller_id','called_did','call_start'];
+  if(fields.some(k=>typeof b[k]!=='string'||!b[k]))return res.status(400).json({ok:false,error:'invalid_signed_fields'});
+  // Zadarma specifies base64 of the hexadecimal HMAC-SHA1 string (PHP default raw_output=false).
+  const expected=Buffer.from(crypto.createHmac('sha1',secret).update(fields.map(k=>b[k]).join('')).digest('hex')).toString('base64');
+  const supplied=String(req.get('Signature')||'');const a=Buffer.from(supplied),e=Buffer.from(expected);
+  if(a.length!==e.length||!crypto.timingSafeEqual(a,e))return res.status(401).json({ok:false,error:'invalid_webhook_signature'});
+  next();
+}
+app.post("/webhooks/zadarma/notify_record", zadarmaAuth, satRateLimit, async (req, res) => {
   const body = req.body || {};
 
   if (req.query.zd_echo !== undefined) {
@@ -1067,7 +1088,7 @@ app.post("/webhooks/zadarma/notify_record", async (req, res) => {
 // ════════════════════════════════════════════════════════════════════════════
 //  ENDPOINT TEST — verificar que HTML renderiza en Odoo
 // ════════════════════════════════════════════════════════════════════════════
-app.post("/test/nota", async (req, res) => {
+app.post("/test/nota", satRateLimit, async (req, res) => {
   const { partner_id } = req.body || {};
   if (!partner_id) return res.status(400).json({ ok: false, error: "Envía partner_id" });
   try {
@@ -1102,7 +1123,7 @@ app.post("/test/nota", async (req, res) => {
 // ════════════════════════════════════════════════════════════════════════════
 //  ENDPOINTS MANUALES
 // ════════════════════════════════════════════════════════════════════════════
-app.post("/lead/analyze", async (req, res) => {
+app.post("/lead/analyze", satRateLimit, async (req, res) => {
   const text = req.body?.text || req.body?.mensaje || req.body?.message || "";
   if (!text.trim()) return res.status(400).json({ ok: false, error: "missing_text" });
   try {
@@ -1111,7 +1132,7 @@ app.post("/lead/analyze", async (req, res) => {
   } catch (err) { return res.status(500).json({ ok: false, error: err.message }); }
 });
 
-app.post("/lead/analyze-and-create", async (req, res) => {
+app.post("/lead/analyze-and-create", satRateLimit, async (req, res) => {
   const body = req.body || {};
   const text = body.text || body.mensaje || body.message || "";
   if (!text.trim()) return res.status(400).json({ ok: false, error: "missing_text" });
@@ -1144,7 +1165,8 @@ function satAuth(req, res, next) {
   next();
 }
 function satRateLimit(req, res, next) {
-  const key = req.ip || "unknown", now = Date.now();
+  const key = req.path.startsWith("/webhooks/")?"webhook":(req.ip || "unknown"), now = Date.now();
+  if(satRate.size>10000){for(const [k,v] of satRate)if(now>v.reset)satRate.delete(k);if(satRate.size>10000)return res.status(429).json({ok:false,error:"rate_limit"});}
   const item = satRate.get(key) || { count: 0, reset: now + 60000 };
   if (now > item.reset) { item.count = 0; item.reset = now + 60000; }
   item.count += 1; satRate.set(key, item);
@@ -1201,7 +1223,7 @@ async function satAnalyzeParts(parts) {
   };
 }
 
-app.get("/sat/machines", satAuth, satRateLimit, async (_req, res) => {
+app.get("/sat/machines", satAuth, async (_req, res) => {
   try {
     const uid = await odooAuth();
     const available = await odooExec(uid, "x_maquina_operador", "fields_get", [], { attributes: ["type"] }, 201);
@@ -1223,7 +1245,7 @@ app.get("/sat/machines", satAuth, satRateLimit, async (_req, res) => {
   } catch (err) { return res.status(500).json({ ok: false, error: err.message }); }
 });
 
-app.post("/sat/analyze", satAuth, satRateLimit, async (req, res) => {
+app.post("/sat/analyze", satAuth, async (req, res) => {
   const text = String(req.body?.text || "").trim();
   if (!text) return res.status(400).json({ ok: false, error: "missing_text" });
   try {
@@ -1237,7 +1259,7 @@ app.post("/sat/analyze", satAuth, satRateLimit, async (req, res) => {
   } catch (err) { return res.status(500).json({ ok: false, error: err.message }); }
 });
 
-app.post("/sat/analyze-audio", satAuth, satRateLimit, async (req, res) => {
+app.post("/sat/analyze-audio", satAuth, async (req, res) => {
   const data = String(req.body?.audioBase64 || ""), mimeType = String(req.body?.mimeType || "audio/webm");
   if (!data) return res.status(400).json({ ok: false, error: "missing_audio" });
   if (data.length > 22 * 1024 * 1024) return res.status(413).json({ ok: false, error: "audio_too_large" });
@@ -1251,7 +1273,7 @@ app.post("/sat/analyze-audio", satAuth, satRateLimit, async (req, res) => {
   } catch (err) { return res.status(500).json({ ok: false, error: err.message }); }
 });
 
-app.post("/sat/analyze-images", satAuth, satRateLimit, async (req, res) => {
+app.post("/sat/analyze-images", satAuth, async (req, res) => {
   const images = Array.isArray(req.body?.images) ? req.body.images.slice(0, 8) : [];
   if (!images.length) return res.status(400).json({ ok: false, error: "missing_images" });
   try {
@@ -1270,7 +1292,7 @@ No afirmes causas que no sean visualmente demostrables. Contexto: ${JSON.stringi
 //  SAT PIZNALIA — creación idempotente de tickets Helpdesk
 //  No añade seguidores, no publica mensajes y no envía avisos al cliente.
 // ════════════════════════════════════════════════════════════════════════════
-app.post("/sat/tickets", satAuth, satRateLimit, async (req, res) => {
+app.post("/sat/tickets", satAuth, async (req, res) => {
   const body = req.body || {};
   const satCaseId = String(body.satCaseId || "").trim();
   const title = String(body.title || "").trim();
@@ -1345,4 +1367,5 @@ if (require.main === module) {
   });
 }
 
-module.exports = { normalizePhoneE164, partnerMatchesPhone, isSyntheticZadarmaPartner, pickCanonicalPhoneMatch };
+module.exports = { zadarmaAuth, normalizePhoneE164, partnerMatchesPhone, isSyntheticZadarmaPartner, pickCanonicalPhoneMatch };
+
