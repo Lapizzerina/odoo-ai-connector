@@ -462,7 +462,9 @@ async function analyzeCallFromOdoo(uid, callIdWithRec, callerPhone, extensionInf
     try {
       const { buffer, mimetype } = await getAudioFromOdoo(uid, callIdWithRec).catch(err => {
         const pilot = process.env.ZADARMA_RECORDING_PILOT_EXTENSION;
-        if (err.code !== "NO_RECORDING_ATTACHMENT" || !pilot || extensionInfo !== "ext. " + pilot || attempt < 2)
+        const testPhone = normalizePhoneE164(process.env.ZADARMA_RECORDING_PILOT_PHONE);
+        if (err.code !== "NO_RECORDING_ATTACHMENT" || !pilot || extensionInfo !== "ext. " + pilot ||
+            !testPhone || testPhone !== normalizePhoneE164(callerPhone) || attempt < 2)
           throw err;
         return recoverPilotRecording(uid, callIdWithRec, callerPhone);
       });
