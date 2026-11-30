@@ -141,7 +141,7 @@ async function getAudioFromOdoo(uid, callIdWithRec) {
     { fields: ["id", "name", "mimetype"], limit: 5 }, 90
   );
   if (!attachments?.length)
-    throw new Error(`Adjunto no encontrado para: ${callIdWithRec}`);
+    throw Object.assign(new Error(`Adjunto no encontrado para: ${callIdWithRec}`), {code: "NO_RECORDING_ATTACHMENT"});
 
   const att = attachments[0];
   const fields = await odooExec(uid, "ir.attachment", "fields_get",
@@ -394,6 +394,65 @@ async function analyzeTextWithGemini(transcript, callerPhone, extensionInfo) {
 //  1º Gemini audio directo (gratis)
 //  2º si falla → Whisper + Gemini texto (fallback, ~2€/mes)
 // ════════════════════════════════════════════════════════════════════════════
+async function recoverPilotRecording(uid, callId, callerPhone) {
+  if (!/^\d+\.\d+$/.test(callId)) throw new Error("ID de grabación inválido");
+  const key = process.env.ZADARMA_API_KEY;
+  const secret = process.env.ZADARMA_API_SECRET;
+  if (!key || !secret) throw new Error("Acceso API de grabaciones pendiente");
+  const path = "/v1/pbx/record/request/";
+  const query = new URLSearchParams({call_id: callId, lifetime: "180"}).toString();
+  const md5 = crypto.createHash("md5").update(query).digest("hex");
+  const mac = crypto.createHmac("sha1", secret).update(path + query + md5).digest("hex");
+  const api = "https://api.zadarma.com";
+  const response = await fetch(api + path + "?" + query, {
+    headers: {Authorization: key + ":" + Buffer.from(mac).toString("base64")},
+    redirect: "error", signal: AbortSignal.timeout(15000)
+  });
+  if (!response.ok) throw new Error("Solicitud de grabación HTTP " + response.status);
+  const result = await response.json();
+  if (result.status !== "success" || !result.link) throw new Error("Grabación aún no disponible");
+  const url = new URL(result.link);
+  if (url.origin !== api || url.username || url.password || !url.pathname.startsWith("/v1/pbx/record/download/"))
+    throw new Error("Origen de grabación inesperado");
+  const filename = url.pathname.split("/").pop();
+  const match = /^(\d+)-(\d+\.\d+)-(\d{8,15})-(\d{4}-\d{2}-\d{2}-\d{6})\.(ogg|mp3)$/i.exec(filename);
+  if (!match || match[2] !== callId || normalizePhoneE164(match[3]) !== normalizePhoneE164(callerPhone))
+    throw new Error("No se pudo confirmar el teléfono de la grabación");
+  const {partners} = await findPartnersByNormalizedPhone(uid, match[3]);
+  if (partners.length !== 1) throw new Error("Se necesita un contacto único para el audio");
+  const download = await fetch(url, {redirect:"error", signal:AbortSignal.timeout(45000)});
+  if (!download.ok) throw new Error("Descarga de grabación HTTP " + download.status);
+  let size = 0;
+  const chunks = [];
+  for await (const chunk of download.body) {
+    size += chunk.length;
+    if (size > 20 * 1024 * 1024) throw new Error("Grabación superior a 20 MiB");
+    chunks.push(chunk);
+  }
+  const buffer = Buffer.concat(chunks);
+  const ogg = match[5].toLowerCase() === "ogg";
+  const header = buffer.toString("ascii", 0, 4);
+  if (ogg ? header !== "OggS" : !(header.startsWith("ID3") || (buffer[0] === 255 && (buffer[1] & 224) === 224)))
+    throw new Error("Formato de grabación inesperado");
+  const mimetype = ogg ? "audio/ogg" : "audio/mpeg";
+  const fields = await odooExec(uid, "ir.attachment", "fields_get", [["datas","raw"]], {attributes:["type"]});
+  const binary = fields.datas?.type === "binary" ? "datas" : "raw";
+  if (fields[binary]?.type !== "binary") throw new Error("Campo de audio inaccesible");
+  const [subtype] = await odooExec(uid, "ir.model.data", "search_read", [[
+    ["module", "=", "mail"], ["name", "=", "mt_note"], ["model", "=", "mail.message.subtype"]
+  ]], {fields:["res_id"], limit:1});
+  const note = subtype?.res_id;
+  if (!note) throw new Error("Subtipo de nota interna inaccesible");
+  const partnerId = partners[0].id;
+  await odooExec(uid, "mail.message", "create", [{
+    model:"res.partner", res_id:partnerId, message_type:"comment", subtype_id:note,
+    body:"Grabación original de Zadarma · " + callId,
+    attachment_ids:[[0, 0, {name:filename, mimetype, res_model:"res.partner", res_id:partnerId,
+      [binary]:buffer.toString("base64")}]]
+  }]);
+  return {buffer, mimetype};
+}
+
 async function analyzeCallFromOdoo(uid, callIdWithRec, callerPhone, extensionInfo) {
   console.log("[Audio] Esperando 60s para que Zadarma suba el audio a Odoo...");
   await new Promise(r => setTimeout(r, 60000));
@@ -401,7 +460,14 @@ async function analyzeCallFromOdoo(uid, callIdWithRec, callerPhone, extensionInf
   let lastError;
   for (let attempt = 1; attempt <= 4; attempt++) {
     try {
-      const { buffer, mimetype } = await getAudioFromOdoo(uid, callIdWithRec);
+      const { buffer, mimetype } = await getAudioFromOdoo(uid, callIdWithRec).catch(err => {
+        const pilot = process.env.ZADARMA_RECORDING_PILOT_EXTENSION;
+        const testPhone = normalizePhoneE164(process.env.ZADARMA_RECORDING_PILOT_PHONE);
+        if (err.code !== "NO_RECORDING_ATTACHMENT" || !pilot || extensionInfo !== "ext. " + pilot ||
+            !testPhone || testPhone !== normalizePhoneE164(callerPhone) || attempt < 2)
+          throw err;
+        return recoverPilotRecording(uid, callIdWithRec, callerPhone);
+      });
 
       // Intentar Gemini con audio directo
       try {
