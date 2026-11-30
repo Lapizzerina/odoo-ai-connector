@@ -1358,9 +1358,74 @@ app.post("/sat/tickets", satAuth, async (req, res) => {
 });
 
 // ── ARRANQUE ─────────────────────────────────────────────────────────────────
+async function downloadZadarmaRecording(callId) {
+  if (!/^\d+\.\d+$/.test(callId)) throw new Error("ID de grabación inválido");
+  const key = process.env.ZADARMA_API_KEY;
+  const secret = process.env.ZADARMA_API_SECRET;
+  if (!key || !secret) throw new Error("Acceso API de grabaciones pendiente");
+  const path = "/v1/pbx/record/request/";
+  const query = new URLSearchParams({call_id: callId, lifetime: "180"}).toString();
+  const md5 = crypto.createHash("md5").update(query).digest("hex");
+  const mac = crypto.createHmac("sha1", secret).update(path + query + md5).digest("hex");
+  const api = "https://api.zadarma.com";
+  const response = await fetch(api + path + "?" + query, {
+    headers: {Authorization: key + ":" + Buffer.from(mac).toString("base64")},
+    redirect: "error", signal: AbortSignal.timeout(15000)
+  });
+  if (!response.ok) throw new Error("Solicitud de grabación HTTP " + response.status);
+  const result = await response.json();
+  if (result.status !== "success" || !result.link) throw new Error("Grabación aún no disponible");
+  const url = new URL(result.link);
+  if (url.origin !== api || url.username || url.password || !url.pathname.startsWith("/v1/pbx/record/download/"))
+    throw new Error("Origen de grabación inesperado");
+  const filename = url.pathname.split("/").pop();
+  const match = /^(\d+)-(\d+\.\d+)-(\d{8,15})-(\d{4}-\d{2}-\d{2}-\d{6})\.(ogg|mp3)$/i.exec(filename);
+  if (!match || match[2] !== callId)
+    throw new Error("No se pudo confirmar el teléfono de la grabación");
+  const download = await fetch(url, {redirect:"error", signal:AbortSignal.timeout(45000)});
+  if (!download.ok) throw new Error("Descarga de grabación HTTP " + download.status);
+  let size = 0;
+  const chunks = [];
+  for await (const chunk of download.body) {
+    size += chunk.length;
+    if (size > 20 * 1024 * 1024) throw new Error("Grabación superior a 20 MiB");
+    chunks.push(chunk);
+  }
+  const buffer = Buffer.concat(chunks);
+  const ogg = match[5].toLowerCase() === "ogg";
+  const header = buffer.toString("ascii", 0, 4);
+  if (ogg ? header !== "OggS" : !(header.startsWith("ID3") || (buffer[0] === 255 && (buffer[1] & 224) === 224)))
+    throw new Error("Formato de grabación inesperado");
+  const mimetype = ogg ? "audio/ogg" : "audio/mpeg";
+  return {filename, phone:match[3], buffer, mimetype};
+}
+
+// Read-only, time-limited comparison requested for a previously archived call.
+async function verifyArchivedRecording() {
+  const setting = process.env.ZADARMA_RECORDING_CHECK || "";
+  const [expires, callId] = setting.split("/");
+  if (!/^\d{13}$/.test(expires) || Date.now() >= Number(expires) || !/^\d+\.\d+$/.test(callId)) return;
+  let stage = "Zadarma";
+  try {
+    const {buffer, filename} = await downloadZadarmaRecording(callId);
+    stage = "Odoo";
+    const uid = await odooAuth();
+    const matches = await odooExec(uid, "ir.attachment", "search_read",
+      [[["name","=",filename]]], {fields:["checksum","file_size"],limit:2});
+    const digest = crypto.createHash("sha1").update(buffer).digest("hex");
+    const identical = matches.length === 1 && matches[0].checksum === digest && matches[0].file_size === buffer.length;
+    console.log("[RecordingCheck] bytes=%d matches=%d identical=%s", buffer.length, matches.length, identical);
+  } catch (error) {
+    const detail = stage === "Zadarma" && /^(Solicitud de grabación HTTP \d{3}|Descarga de grabación HTTP \d{3}|Origen de grabación inesperado|Grabación aún no disponible|No se pudo confirmar el teléfono de la grabación|Formato de grabación inesperado|Acceso API de grabaciones pendiente)$/.test(error.message) ? error.message : "consulta fallida";
+    console.warn("[RecordingCheck] %s: %s", stage, detail);
+  }
+}
+
+
 if (require.main === module) {
   const PORT = process.env.PORT || 3000;
   app.listen(PORT, () => {
+    void verifyArchivedRecording();
     console.log(`[${SERVICE_NAME}] ${VERSION} puerto ${PORT}`);
     console.log(`  Odoo:    ${ODOO_BASE_URL || "⚠ NO CONFIG"}`);
     console.log(`  Gemini:  ${GEMINI_API_KEY ? "✓ activo (principal)" : "⚠ NO CONFIG"}`);
