@@ -138,25 +138,26 @@ async function getAudioFromOdoo(uid, callIdWithRec) {
 
   const attachments = await odooExec(uid, "ir.attachment", "search_read",
     [[["name", "ilike", callIdWithRec]]],
-    { fields: ["id", "name", "mimetype", "datas"], limit: 5 }, 90
+    { fields: ["id", "name", "mimetype"], limit: 5 }, 90
   );
-
-  if (!attachments || attachments.length === 0)
+  if (!attachments?.length)
     throw new Error(`Adjunto no encontrado para: ${callIdWithRec}`);
 
   const att = attachments[0];
-  console.log(`[Odoo Audio] Encontrado: id=${att.id} | ${att.name} | ${att.mimetype}`);
+  const fields = await odooExec(uid, "ir.attachment", "fields_get",
+    [["datas", "raw"]], { attributes: ["type"] });
+  const field = fields.datas?.type === "binary" ? "datas" : "raw";
+  if (fields[field]?.type !== "binary")
+    throw new Error("No hay un campo binario accesible para leer la grabación");
 
-  let datas = att.datas;
-  if (!datas) {
-    const read = await odooExec(uid, "ir.attachment", "read",
-      [[att.id]], { fields: ["datas"] }, 91);
-    datas = read?.[0]?.datas;
-  }
+  const [record] = await odooExec(uid, "ir.attachment", "read",
+    [[att.id]], { fields: [field], context: { bin_size: false } }, 91);
+  const encoded = record?.[field];
+  if (typeof encoded !== "string" || !encoded.length)
+    throw new Error(`Sin contenido en adjunto id=${att.id}`);
 
-  if (!datas) throw new Error(`Sin contenido en adjunto id=${att.id}`);
-
-  const buffer = Buffer.from(datas, "base64");
+  const buffer = Buffer.from(encoded, "base64");
+  if (!buffer.length) throw new Error(`Grabación vacía en adjunto id=${att.id}`);
   const sizeMB = (buffer.byteLength / 1024 / 1024).toFixed(2);
   console.log(`[Odoo Audio] Listo: ${sizeMB}MB | ${att.mimetype}`);
   return { buffer, mimetype: att.mimetype || "audio/ogg" };
