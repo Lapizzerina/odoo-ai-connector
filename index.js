@@ -1290,6 +1290,7 @@ async function satAnalyzeParts(parts) {
   };
 }
 
+app.post("/sat/calls", satAuth, require("./sat-calls").handler());
 app.get("/sat/machines", satAuth, async (_req, res) => {
   try {
     const uid = await odooAuth();
