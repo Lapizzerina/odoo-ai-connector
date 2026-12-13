@@ -1423,6 +1423,25 @@ app.post("/sat/tickets", satAuth, async (req, res) => {
   }
 });
 
+
+const zadarmaPilot = require("./scripts/zadarma-outbound-pilot.cjs");
+app.get("/sat/zadarma/balance", satAuth, satRateLimit, async (_req,res) => {
+  try { const r = await zadarmaPilot.request("/v1/info/balance/"); res.json({ok:true,balance:r.balance,currency:r.currency}); }
+  catch (_) { res.status(502).json({ok:false,error:"zadarma_balance_failed"}); }
+});
+let outboundPilotAttempted = false;
+app.post("/sat/zadarma/test-call", satAuth, satRateLimit, async (req,res) => {
+  if (process.env.ZADARMA_OUTBOUND_PILOT_ENABLED !== "true") return res.status(403).json({ok:false,error:"pilot_disabled"});
+  if (req.body?.confirm !== "CALL_PILOT") return res.status(400).json({ok:false,error:"confirmation_required"});
+  const to = String(process.env.ZADARMA_OUTBOUND_PILOT_PHONE || "").replace(/[^0-9]/g,"");
+  const from = String(process.env.ZADARMA_OUTBOUND_PILOT_EXTENSION || "");
+  if (!/^34[67][0-9]{8}$/.test(to) || !/^\d{3}$/.test(from)) return res.status(503).json({ok:false,error:"pilot_configuration_invalid"});
+  if (outboundPilotAttempted) return res.status(429).json({ok:false,error:"pilot_already_attempted"});
+  outboundPilotAttempted = true;
+  try { await zadarmaPilot.request("/v1/request/callback/", {from,to}); res.json({ok:true,status:"requested_not_confirmed"}); }
+  catch (_) { res.status(502).json({ok:false,error:"callback_unconfirmed_do_not_retry"}); }
+});
+
 // ── ARRANQUE ─────────────────────────────────────────────────────────────────
 if (require.main === module) {
   const PORT = process.env.PORT || 3000;
