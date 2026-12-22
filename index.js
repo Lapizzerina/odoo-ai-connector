@@ -12,6 +12,7 @@
 // COSTE: 0€ (Gemini gratis) + ~2€/mes solo si se activa fallback Whisper
 
 const express = require("express");
+const {requestSatProvider} = require("./sat-provider");
 const crypto  = require("crypto");
 const app     = express();
 
@@ -1267,26 +1268,10 @@ function satAdvisoryFields(parsed) {
   };
 }
 async function satAnalyzeParts(parts) {
-  let raw;
-  try {
-    if (!GEMINI_API_KEY) throw new Error("GEMINI_API_KEY no configurada");
-    raw = await geminiRequest(parts, 18000);
-  } catch (error) {
-    // SAT-only fallback: reuse the text/image provider already configured for calls.
-    // Audio/video require their original multimodal provider; never claim to have read them.
-    if (!OPENAI_API_KEY || parts.some(p => p.inline_data && !String(p.inline_data.mime_type).startsWith("image/"))) throw error;
-    const content = parts.map(p => p.text ? {type:"text",text:p.text} : {type:"image_url",image_url:{url:`data:${p.inline_data.mime_type};base64,${p.inline_data.data}`}});
-    const response = await fetch("https://api.openai.com/v1/chat/completions", {
-      signal: AbortSignal.timeout(20000), method:"POST",
-      headers:{"Content-Type":"application/json","Authorization":`Bearer ${OPENAI_API_KEY}`},
-      body:JSON.stringify({model:"gpt-4o-mini",messages:[{role:"user",content}],response_format:{type:"json_object"},max_tokens:2000})
-    });
-    if (!response.ok) throw new Error(`SAT fallback HTTP ${response.status}`);
-    const data = await response.json(); raw = data?.choices?.[0]?.message?.content || "";
-    if (!raw) throw new Error("SAT fallback devolvió contenido vacío");
-  }
+  const {raw,usage} = await requestSatProvider(parts);
   const parsed = satJson(raw);
   return {
+    usage,
     transcript: String(parsed.transcript || ""),
     structured: {
       response_text: String(parsed.response_text || ""), memory_summary: String(parsed.memory_summary || ""),
@@ -1374,12 +1359,12 @@ Datos: ${JSON.stringify({timesSeconds:context.timesSeconds,question:context.ques
     } else parts.push({ text: `Analiza estas imágenes de una máquina SmartChef24h. Compara las marcadas como referencia correcta con las del problema y posteriores a reparación.
 Devuelve exclusivamente JSON válido: {"visible_differences":[],"possible_causes":[],"recommended_checks":[],"missing_photos":[],"limitations":[],"confidence":0}.
 No afirmes causas que no sean visualmente demostrables. Contexto: ${JSON.stringify(req.body?.context || {})}` });
-    const raw = await geminiRequest(parts, sequence ? 70000 : 18000);
+    const {raw,usage} = await requestSatProvider(parts, sequence ? 70000 : 18000);
     if (sequence) console.log("[SAT visual] received ms=" + (Date.now()-start));
-    return res.json({ ok: true, analysis: satJson(raw) });
+    return res.json({ ok: true, analysis: satJson(raw), usage });
   } catch (err) {
     if (!sequence) return res.status(500).json({ ok: false, error: err.message });
-    const status = /^Gemini HTTP (\d{3})/.exec(err.message || "");
+    const status = /^SAT (?:gemini|openai|claude|deepseek) HTTP (\d{3})/.exec(err.message || "");
     const reason = err.name === "TimeoutError" ? "timeout" : status ? status[0] :
       err instanceof SyntaxError || /JSON|vacío/.test(err.message) ? "JSON" : "upstream";
     console.warn("[SAT visual] " + reason + " ms=" + (Date.now()-start));
