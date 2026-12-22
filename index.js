@@ -16,7 +16,7 @@ const crypto  = require("crypto");
 const app     = express();
 
 const SERVICE_NAME = "odoo-ai-connector";
-const VERSION      = "v3.8.4-security";
+const VERSION      = "v3.8.5-auth-hotfix";
 
 // ── CONFIG ──────────────────────────────────────────────────────────────────
 const ODOO_BASE_URL           = (process.env.ODOO_BASE_URL || "").replace(/\/+$/, "");
@@ -54,7 +54,9 @@ cacheCleanupTimer.unref();
 // ── MIDDLEWARE ───────────────────────────────────────────────────────────────
 // Authenticate privileged API paths before parsing large bodies.
 app.use((req,res,next)=>{
-  if(req.path.startsWith('/sat/') || ['/test/nota','/lead/analyze','/lead/analyze-and-create'].includes(req.path))return satAuth(req,res,()=>satRateLimit(req,res,next));
+  // Express routes are case-insensitive and accept a trailing slash by default.
+  const path = req.path.toLowerCase().replace(/\/+$/, '');
+  if(path==='/sat' || path.startsWith('/sat/') || ['/test/nota','/lead/analyze','/lead/analyze-and-create'].includes(path))return satAuth(req,res,()=>satRateLimit(req,res,next));
   next();
 });
 app.use(express.json({ limit: "20mb" }));
@@ -1155,7 +1157,7 @@ app.post("/webhooks/zadarma/notify_record", zadarmaAuth, satRateLimit, async (re
 // ════════════════════════════════════════════════════════════════════════════
 //  ENDPOINT TEST — verificar que HTML renderiza en Odoo
 // ════════════════════════════════════════════════════════════════════════════
-app.post("/test/nota", satRateLimit, async (req, res) => {
+app.post("/test/nota", satAuth, satRateLimit, async (req, res) => {
   const { partner_id } = req.body || {};
   if (!partner_id) return res.status(400).json({ ok: false, error: "Envía partner_id" });
   try {
@@ -1190,7 +1192,7 @@ app.post("/test/nota", satRateLimit, async (req, res) => {
 // ════════════════════════════════════════════════════════════════════════════
 //  ENDPOINTS MANUALES
 // ════════════════════════════════════════════════════════════════════════════
-app.post("/lead/analyze", satRateLimit, async (req, res) => {
+app.post("/lead/analyze", satAuth, satRateLimit, async (req, res) => {
   const text = req.body?.text || req.body?.mensaje || req.body?.message || "";
   if (!text.trim()) return res.status(400).json({ ok: false, error: "missing_text" });
   try {
@@ -1199,7 +1201,7 @@ app.post("/lead/analyze", satRateLimit, async (req, res) => {
   } catch (err) { return res.status(500).json({ ok: false, error: err.message }); }
 });
 
-app.post("/lead/analyze-and-create", satRateLimit, async (req, res) => {
+app.post("/lead/analyze-and-create", satAuth, satRateLimit, async (req, res) => {
   const body = req.body || {};
   const text = body.text || body.mensaje || body.message || "";
   if (!text.trim()) return res.status(400).json({ ok: false, error: "missing_text" });
