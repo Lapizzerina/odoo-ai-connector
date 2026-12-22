@@ -43,22 +43,23 @@ async function requestSatProvider(parts,timeoutMs=18000,config=process.env,send=
   const response=await send(url,{method:"POST",headers,body:JSON.stringify(body),redirect:"error",signal:AbortSignal.timeout(timeoutMs)});
   if(!response.ok)throw Error("SAT "+provider+" HTTP "+response.status);
   const data=await response.json();
-  let raw,usage;
+  let raw,usage,incomplete=false;
   if(provider==="gemini"){
     const candidate=data.candidates?.[0];
-    if(candidate?.finishReason&&candidate.finishReason!=="STOP")throw Error("SAT incomplete generation");
+    incomplete=!!candidate?.finishReason&&candidate.finishReason!=="STOP";
     raw=candidate?.content?.parts?.filter(p=>!p.thought).map(p=>p.text||"").join("");
     const u=data.usageMetadata||{};usage={inputTokens:int(u.promptTokenCount),outputTokens:int(u.candidatesTokenCount),totalTokens:int(u.totalTokenCount),cachedInputTokens:int(u.cachedContentTokenCount),reasoningTokens:int(u.thoughtsTokenCount)};
   }else if(provider==="claude"){
-    if(data.stop_reason&&data.stop_reason!=="end_turn"&&data.stop_reason!=="stop_sequence")throw Error("SAT incomplete generation");
+    incomplete=!!data.stop_reason&&data.stop_reason!=="end_turn"&&data.stop_reason!=="stop_sequence";
     raw=data.content?.filter(p=>p.type==="text").map(p=>p.text).join("");
     const u=data.usage||{};usage={inputTokens:int(u.input_tokens),outputTokens:int(u.output_tokens),totalTokens:null,cachedInputTokens:int(u.cache_read_input_tokens),cacheWriteTokens:int(u.cache_creation_input_tokens)};
   }else {
-    const choice=data.choices?.[0];if(choice?.finish_reason&&choice.finish_reason!=="stop")throw Error("SAT incomplete generation");
+    const choice=data.choices?.[0];incomplete=!!choice?.finish_reason&&choice.finish_reason!=="stop";
     raw=choice?.message?.content;
     const u=data.usage||{};usage={inputTokens:int(u.prompt_tokens),outputTokens:int(u.completion_tokens),totalTokens:int(u.total_tokens),cachedInputTokens:int(u.prompt_tokens_details?.cached_tokens??u.prompt_cache_hit_tokens),reasoningTokens:int(u.completion_tokens_details?.reasoning_tokens)};
   }
-  if(typeof raw!=="string"||!raw.trim())throw Error("SAT provider returned no output");
-  return {raw,usage:{provider,model,...usage}};
+  const measured={provider,model,...usage};
+  if(incomplete||typeof raw!=="string"||!raw.trim()){const error=Error(incomplete?"SAT incomplete generation":"SAT provider returned no output");error.satUsage=measured;throw error;}
+  return {raw,usage:measured};
 }
 module.exports={requestSatProvider};
