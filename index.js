@@ -1360,6 +1360,28 @@ function satMachineList(rows, macField = "x_mac_code") {
   }));
 }
 
+// Transactional SAT email. No caller-supplied URLs, HTML, headers or sender.
+const satDeliveryTimes = [];
+app.get("/sat/access-mail",satAuth,(_req,res)=>res.json({ready:true}));
+app.post("/sat/access-mail",satAuth,async(req,res)=>{
+  const {email,token}=req.body||{};
+  if(typeof email!=="string"||email.length>254||!/^[a-z0-9._+%-]+@[a-z0-9.-]+\.[a-z]{2,63}$/i.test(email)||
+     typeof token!=="string"||!/^[\w-]{43}$/.test(token))return res.sendStatus(400);
+  const now=Date.now();
+  while(satDeliveryTimes.length&&satDeliveryTimes[0]<now-3600000)satDeliveryTimes.shift();
+  if(satDeliveryTimes.length>=30)return res.sendStatus(429);
+  satDeliveryTimes.push(now);
+  try{
+    const uid=await odooAuth();
+    const link="https://sat.lapizzerina.com/#reset="+token;
+    const body='<p>Hola,</p><p>Usa este enlace para crear o recuperar tu contraseña de SAT Piznalia.</p><p><a href="'+link+'">Crear o recuperar mi contraseña</a></p><p>El enlace caduca en 15 minutos y solo sirve una vez. Si no lo has solicitado, ignora el mensaje.</p>';
+    const id=await odooExec(uid,"mail.mail","create",[{email_to:email,subject:"SAT Piznalia · Enlace de acceso",body_html:body,auto_delete:true}],{},821);
+    if(!Number.isSafeInteger(id)||id<1)throw Error();
+    await odooExec(uid,"mail.mail","send",[[id]],{raise_exception:true},822);
+    return res.json({ok:true});
+  }catch{return res.status(502).json({ok:false,error:"mail_delivery_failed"})}
+});
+
 app.get("/sat/machines", satAuth, async (_req, res) => {
   try {
     const uid = await odooAuth();
