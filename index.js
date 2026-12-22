@@ -1249,9 +1249,22 @@ function satPrompt(instructions, context) {
   return `${instructions || "Eres el asistente técnico del SAT de Piznalia."}
 
 Devuelve exclusivamente JSON válido con esta estructura:
-{"response_text":"","memory_summary":"","transcript":"","title":"","symptom":"","diagnostic_tests":[],"results":[],"diagnosis":"","probable_cause":"","cause":"","solution":"","tools":[],"parts":[],"outcome":"","warnings":[],"reusable_conclusion":"","missing_information":[],"follow_up_questions":[],"confidence":0}
-Reglas: no inventes; separa hechos de hipótesis; confidence es 0-100; si falta información formula preguntas breves. La transcripción debe ser fiel. Contexto disponible:
+{"response_text":"","memory_summary":"","transcript":"","title":"","symptom":"","diagnostic_tests":[],"results":[],"diagnosis":"","probable_cause":"","cause":"","solution":"","tools":[],"parts":[],"outcome":"","warnings":[],"reusable_conclusion":"","missing_information":[],"follow_up_questions":[],"confidence":0,"routing_decision":"unresolved","routing_reason":"","urgency_assessment":"unknown","urgency_reason":"","reference_image_ids":[]}
+Reglas: no inventes; separa hechos de hipótesis; confidence es 0-100; si falta información formula preguntas breves. La transcripción debe ser fiel. Usa routing_decision solo entre operator_guided, gather_evidence, remote_ai, factory, onsite_technician, master, unresolved; urgency_assessment solo urgent, high, normal, unknown. Justifica ambos campos con hechos disponibles; si no hay evidencia suficiente usa unknown/unresolved. reference_image_ids solo puede incluir IDs de referencias explícitamente disponibles en el contexto. Ninguna propuesta autoriza una actuación. Contexto disponible:
 ${JSON.stringify(context || {})}`;
+}
+// SAT only: normalize proposed actions; the application owns permissions and execution.
+function satAdvisoryFields(parsed) {
+  const routes = ["operator_guided","gather_evidence","remote_ai","factory","onsite_technician","master","unresolved"];
+  const levels = ["urgent","high","normal","unknown"];
+  const reason = value => typeof value === "string" ? value.trim().slice(0, 1000) : "";
+  return {
+    routing_decision: routes.includes(parsed.routing_decision) ? parsed.routing_decision : "unresolved",
+    routing_reason: reason(parsed.routing_reason),
+    urgency_assessment: levels.includes(parsed.urgency_assessment) ? parsed.urgency_assessment : "unknown",
+    urgency_reason: reason(parsed.urgency_reason),
+    reference_image_ids: Array.isArray(parsed.reference_image_ids) ? [...new Set(parsed.reference_image_ids.filter(v => typeof v === "string" && v.length > 0 && v.length <= 200))].slice(0, 2) : [],
+  };
 }
 async function satAnalyzeParts(parts) {
   let raw;
@@ -1286,6 +1299,7 @@ async function satAnalyzeParts(parts) {
       missing_information: parsed.missing_information || [],
       follow_up_questions: parsed.follow_up_questions || [],
       confidence: Number(parsed.confidence || 0),
+      ...satAdvisoryFields(parsed),
     },
   };
 }
