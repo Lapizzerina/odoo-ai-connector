@@ -42,6 +42,13 @@ test("research protocol explicitly acknowledges read-only requests and rejects i
 
  test("SAT lists individually identified stock machines without exposing aggregate stock",()=>{
   const list=new Function(code.slice(code.indexOf("function satMachineList("),stop)+"\nreturn satMachineList;")();
-  const items=list([{id:1,x_name:"Cliente",x_studio_x_machine_uid:"37",x_studio_x_propietario:[8,"Usuario"]},{id:2,x_name:"Stock",x_studio_x_machine_uid:"34"},{id:3,x_name:"Stock"},{id:4,x_name:"Stock",x_studio_x_machine_uid:"M37"},{id:5,x_name:"Stock",x_studio_x_machine_uid:"0"}]);
-  assert.deepEqual(items.map(i=>i.id),[1,2]);assert.equal(items[1].machine_uid,"34");assert.equal(items[1].customer,"Piznalia");assert.match(items[1].name,/34 · Stock/);assert.deepEqual(items[0].customer,[8,"Usuario"]);
+  const items=list([{id:1,x_name:"Cliente",x_studio_x_machine_uid:"37",x_studio_x_propietario:[8,"Usuario"]},{id:2,x_name:"Stock",x_studio_x_machine_uid:"M-000088",x_mac_code:"2021082810300034"},{id:3,x_name:"Stock"},{id:4,x_name:"Stock",x_studio_x_machine_uid:"M37"},{id:5,x_name:"Stock",x_studio_x_machine_uid:"0"}]);
+  assert.deepEqual(items.map(i=>i.id),[1,2]);assert.equal(items[1].machine_uid,"M-000088");assert.equal(items[1].customer,"Piznalia");assert.equal(items[1].name,"Stock · 2021082810300034");assert.deepEqual(items[0].customer,[8,"Usuario"]);
  });
+
+test("SAT selects the explicit MAC field, retaining original ID and exact label",()=>{
+ const {satMacField,satMachineList}=new Function(code.slice(code.indexOf("function satMacField("),stop)+"\nreturn {satMacField,satMachineList};")();
+ const fields={x_custom:{type:"char",string:"Código MAC"}};
+ assert.equal(satMacField(fields),"x_custom");assert.equal(satMacField({}),null);
+ const [item]=satMachineList([{id:88,x_name:"Stock",x_studio_x_machine_uid:"M-000088",x_custom:"2021082810300034"}],satMacField(fields));assert.equal(item.name,"Stock · 2021082810300034");assert.equal(item.mac_code,"2021082810300034");assert.equal(item.machine_uid,"M-000088");
+});

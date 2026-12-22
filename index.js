@@ -17,7 +17,7 @@ const crypto  = require("crypto");
 const app     = express();
 
 const SERVICE_NAME = "odoo-ai-connector";
-const VERSION      = "v3.8.7-sat-stock";
+const VERSION      = "v3.8.8-sat-machine-labels";
 
 // ── CONFIG ──────────────────────────────────────────────────────────────────
 const ODOO_BASE_URL           = (process.env.ODOO_BASE_URL || "").replace(/\/+$/, "");
@@ -1334,34 +1334,44 @@ async function satAnalyzeParts(parts, research=false, timeoutMs=18000) {
 }
 
 // Keep identifiable stock machines available for internal SAT; never expose a generic stock placeholder.
-function satMachineList(rows) {
+function satMacField(available) {
+  const fields = available || {};
+  const labels = Object.keys(fields).filter(key => ["char", "integer", "text"].includes(fields[key]?.type) && /^(?:codigo mac|mac code|mac address|direccion mac)$/i.test(String(fields[key]?.string || "").normalize("NFD").replace(/[\u0300-\u036f]/g,"").trim()));
+  if (labels.length === 1) return labels[0];
+  const known = ["x_mac_code","x_studio_x_mac_code","x_studio_codigo_mac","x_studio_x_codigo_mac"].filter(key=>fields[key]);
+  return known.length === 1 ? known[0] : null;
+}
+function satMachineList(rows, macField = "x_mac_code") {
   const values = Array.isArray(rows) ? rows : [];
   const uid = row => String(row.x_studio_x_machine_uid || "").trim();
   const stock = row => String(row.x_name || "").trim().toLowerCase() === "stock";
+  const mac = row => macField && row[macField] ? String(row[macField]).trim() : "";
   const canonical = row => uid(row).replace(/^M\s*[- ]?\s*/i, "").replace(/^0+(?=\d)/, "").toLowerCase();
   const counts = new Map();
   for (const row of values) if (uid(row)) counts.set(canonical(row), (counts.get(canonical(row)) || 0) + 1);
   return values.filter(row => !stock(row) || (/^(?:M\s*[- ]?\s*)?0*[1-9]\d*$/i.test(uid(row)) && counts.get(canonical(row)) === 1)).map(row => ({
     id: row.id,
-    name: stock(row) ? `Máquina ${uid(row)} · Stock` : row.x_name || `Máquina ${row.id}`,
+    name: stock(row) ? `Stock · ${mac(row) || "Código MAC pendiente"}` : row.x_name || "Máquina sin nombre",
     machine_uid: row.x_studio_x_machine_uid || null,
     status: row.x_estado || null,
     location: row.x_ubicacion || null,
     customer: row.x_studio_x_propietario || row.x_studio_x_cliente || row.x_partner_id || (stock(row) ? "Piznalia" : null),
-    mac_code: row.x_mac_code || null,
+    mac_code: mac(row) || null,
   }));
 }
 
 app.get("/sat/machines", satAuth, async (_req, res) => {
   try {
     const uid = await odooAuth();
-    const available = await odooExec(uid, "x_maquina_operador", "fields_get", [], { attributes: ["type"] }, 201);
-    const candidates = ["x_name","x_studio_x_machine_uid","x_estado","x_ubicacion","x_studio_x_propietario","x_studio_x_cliente","x_partner_id","x_mac_code"];
+    const available = await odooExec(uid, "x_maquina_operador", "fields_get", [], { attributes: ["type", "string"] }, 201);
+    const candidates = ["x_name","x_studio_x_machine_uid","x_estado","x_ubicacion","x_studio_x_propietario","x_studio_x_cliente","x_partner_id"];
+    const macField = satMacField(available);
+    if (macField) candidates.push(macField);
     const fields = candidates.filter(name => available && available[name]);
     const rows = await odooExec(uid, "x_maquina_operador", "search_read", [[]], {
       fields, limit: 500, order: "id asc"
     }, 202);
-    const machines = satMachineList(rows);
+    const machines = satMachineList(rows, macField);
     return res.json({ ok: true, machines });
   } catch (err) { return res.status(500).json({ ok: false, error: err.message }); }
 });
