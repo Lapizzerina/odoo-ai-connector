@@ -5,7 +5,7 @@ const code = readFileSync(require("node:path").join(__dirname, "index.js"), "utf
 const start = code.indexOf("function satJson(raw)");
 const stop = code.indexOf('app.get("/sat/machines"', start);
 assert.ok(start >= 0 && stop > start);
-const sat = (reply) => new Function("requestSatProvider", code.slice(start, stop) + "\nreturn {satPrompt,satAnalyzeParts};")(async () => ({raw:JSON.stringify(reply),usage:{provider:"mock"}}));
+const sat = (reply) => new Function("requestSatProvider", code.slice(start, stop) + "\nreturn {satPrompt,satAnalyzeParts,satResearchContext};")(async () => ({raw:JSON.stringify(reply),usage:{provider:"mock"}}));
 test("SAT contract preserves urgency, routing and reference proposals", async () => {
   const agent = sat({response_text:"Prueba",urgency_assessment:"urgent",urgency_reason:"Riesgo reportado",routing_decision:"master",routing_reason:"Revisión necesaria",reference_image_ids:["a","a","b","c"]});
   const prompt = agent.satPrompt("Prueba",{});
@@ -28,4 +28,14 @@ test("SAT contract rejects invalid proposals and defaults missing fields", async
   const old = await sat({response_text:"old"}).satAnalyzeParts([]);
   assert.equal(old.structured.response_text,"old");
   assert.equal(old.structured.urgency_assessment,"unknown");
+});
+
+test("research protocol explicitly acknowledges read-only requests and rejects invalid instructions", async () => {
+  const agent=sat({research_request:{tool:"search_knowledge",query:"X15"},source_ids:["A","A"],next_action:{kind:"dispatch",owner:"master",reason:"review",due_minutes:30}});
+  const valid=agent.satResearchContext({version:"bounded-v1",step:1,remaining_tool_calls:5,available_tools:["search_knowledge"],observations:[]});
+  assert.ok(valid);assert.match(agent.satPrompt("Test",{research:valid}),/research_request/);
+  const r=await agent.satAnalyzeParts([],true);assert.equal(r.research_protocol,"bounded-v1");assert.deepEqual(r.structured.research_request,{tool:"search_knowledge",query:"X15"});assert.deepEqual(r.structured.source_ids,["A"]);
+  const invalid=await sat({research_request:{tool:"execute_sql",query:"select"}}).satAnalyzeParts([],true);assert.equal(invalid.structured.research_request.tool,"invalid");
+  assert.equal(agent.satResearchContext({...valid,step:6,remaining_tool_calls:5}),null);
+  const old=await agent.satAnalyzeParts([]);assert.equal(old.research_protocol,undefined);assert.equal(old.structured.research_request,undefined);
 });
