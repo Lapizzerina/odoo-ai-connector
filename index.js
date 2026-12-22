@@ -17,7 +17,7 @@ const crypto  = require("crypto");
 const app     = express();
 
 const SERVICE_NAME = "odoo-ai-connector";
-const VERSION      = "v3.8.6-sat-agent";
+const VERSION      = "v3.8.7-sat-stock";
 
 // ── CONFIG ──────────────────────────────────────────────────────────────────
 const ODOO_BASE_URL           = (process.env.ODOO_BASE_URL || "").replace(/\/+$/, "");
@@ -1333,6 +1333,25 @@ async function satAnalyzeParts(parts, research=false, timeoutMs=18000) {
   };
 }
 
+// Keep identifiable stock machines available for internal SAT; never expose a generic stock placeholder.
+function satMachineList(rows) {
+  const values = Array.isArray(rows) ? rows : [];
+  const uid = row => String(row.x_studio_x_machine_uid || "").trim();
+  const stock = row => String(row.x_name || "").trim().toLowerCase() === "stock";
+  const canonical = row => uid(row).replace(/^M\s*[- ]?\s*/i, "").replace(/^0+(?=\d)/, "").toLowerCase();
+  const counts = new Map();
+  for (const row of values) if (uid(row)) counts.set(canonical(row), (counts.get(canonical(row)) || 0) + 1);
+  return values.filter(row => !stock(row) || (/^(?:M\s*[- ]?\s*)?0*[1-9]\d*$/i.test(uid(row)) && counts.get(canonical(row)) === 1)).map(row => ({
+    id: row.id,
+    name: stock(row) ? `Máquina ${uid(row)} · Stock` : row.x_name || `Máquina ${row.id}`,
+    machine_uid: row.x_studio_x_machine_uid || null,
+    status: row.x_estado || null,
+    location: row.x_ubicacion || null,
+    customer: row.x_studio_x_propietario || row.x_studio_x_cliente || row.x_partner_id || (stock(row) ? "Piznalia" : null),
+    mac_code: row.x_mac_code || null,
+  }));
+}
+
 app.get("/sat/machines", satAuth, async (_req, res) => {
   try {
     const uid = await odooAuth();
@@ -1342,15 +1361,7 @@ app.get("/sat/machines", satAuth, async (_req, res) => {
     const rows = await odooExec(uid, "x_maquina_operador", "search_read", [[]], {
       fields, limit: 500, order: "id asc"
     }, 202);
-    const machines = (rows || []).filter(row => String(row.x_name || "").trim().toLowerCase() !== "stock").map(row => ({
-      id: row.id,
-      name: row.x_name || `Máquina ${row.id}`,
-      machine_uid: row.x_studio_x_machine_uid || null,
-      status: row.x_estado || null,
-      location: row.x_ubicacion || null,
-      customer: row.x_studio_x_propietario || row.x_studio_x_cliente || row.x_partner_id || null,
-      mac_code: row.x_mac_code || null,
-    }));
+    const machines = satMachineList(rows);
     return res.json({ ok: true, machines });
   } catch (err) { return res.status(500).json({ ok: false, error: err.message }); }
 });
