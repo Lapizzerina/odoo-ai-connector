@@ -5,7 +5,7 @@ const code = readFileSync(require("node:path").join(__dirname, "index.js"), "utf
 const start = code.indexOf("function satJson(raw)");
 const stop = code.indexOf('app.get("/sat/machines"', start);
 assert.ok(start >= 0 && stop > start);
-const sat = (reply) => new Function("GEMINI_API_KEY", "geminiRequest", code.slice(start, stop) + "\nreturn {satPrompt,satAnalyzeParts};")("test", async () => JSON.stringify(reply));
+const sat = (reply) => new Function("requestSatProvider", code.slice(start, stop) + "\nreturn {satPrompt,satAnalyzeParts};")(async () => ({raw:JSON.stringify(reply),usage:{provider:"mock"}}));
 test("SAT contract preserves urgency, routing and reference proposals", async () => {
   const agent = sat({response_text:"Prueba",urgency_assessment:"urgent",urgency_reason:"Riesgo reportado",routing_decision:"master",routing_reason:"Revisión necesaria",reference_image_ids:["a","a","b","c"]});
   const prompt = agent.satPrompt("Prueba",{});
