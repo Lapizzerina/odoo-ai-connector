@@ -3,7 +3,8 @@ const assert=require("node:assert/strict");
 const fs=require("node:fs");
 const code=fs.readFileSync(require("node:path").join(__dirname,"index.js"),"utf8");
 const {requestSatProvider}=require("./sat-provider");
-const start=code.indexOf("function satJson(raw)"),stop=code.indexOf('app.get("/sat/machines"',start);
+const start=code.indexOf("function satJson(raw)"),stop=code.indexOf('app.get(',start);
+assert.ok(start>=0&&stop>start);
 const helpers=(provider)=>new Function("requestSatProvider",code.slice(start,stop)+"\nreturn {satMediaPrompt,satMediaError,satAnalyzeParts};")(provider);
 test("multimedia prompt retains the question, reference and provenance, and describes the media type",()=>{
  const h=helpers(async()=>{}),body={text:"¿Qué muestra X2?",sourceLibraryId:"evidence-A",frameProvenance:{timestamp:2},referenceObservations:[{id:"reference-B"}]};

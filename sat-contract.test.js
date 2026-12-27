@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const { readFileSync } = require("node:fs");
 const code = readFileSync(require("node:path").join(__dirname, "index.js"), "utf8");
 const start = code.indexOf("function satJson(raw)");
-const stop = code.indexOf('app.get("/sat/machines"', start);
+const stop = code.indexOf('app.get(', start);
 assert.ok(start >= 0 && stop > start);
 const sat = (reply) => new Function("requestSatProvider", code.slice(start, stop) + "\nreturn {satPrompt,satAnalyzeParts,satResearchContext};")(async () => ({raw:JSON.stringify(reply),usage:{provider:"mock"}}));
 test("SAT contract preserves urgency, routing and reference proposals", async () => {
@@ -51,4 +51,14 @@ test("SAT selects the explicit MAC field, retaining original ID and exact label"
  const fields={x_custom:{type:"char",string:"Código MAC"}};
  assert.equal(satMacField(fields),"x_custom");assert.equal(satMacField({}),null);
  const [item]=satMachineList([{id:88,x_name:"Stock",x_studio_x_machine_uid:"M-000088",x_custom:"2021082810300034"}],satMacField(fields));assert.equal(item.name,"Stock · 2021082810300034");assert.equal(item.mac_code,"2021082810300034");assert.equal(item.machine_uid,"M-000088");
+});
+test('Text timeout is bounded and media retains its own deadline',async()=>{
+ const times=[];
+ const {satTextTimeout,satAnalyzeParts}=new Function('requestSatProvider',code.slice(start,stop)+';return {satTextTimeout,satAnalyzeParts}')(async(_,ms)=>{times.push(ms);return {raw:'{}',usage:{}}});
+ for(const v of ['','-1','1.2','Infinity','abc','0'])assert.equal(satTextTimeout(v),18000);
+ assert.equal(satTextTimeout('30000'),30000);
+ assert.equal(satTextTimeout('90000'),40000);
+ assert.equal(satTextTimeout('1'),1000);
+ await satAnalyzeParts([],false,70000);
+ assert.deepEqual(times,[70000]);
 });

@@ -1308,7 +1308,11 @@ function satMediaError(body){
   if(data.length%4!==0||!/^[A-Za-z0-9+/]+={0,2}$/.test(data))return [400,"invalid_media_base64"];
   return null;
 }
-async function satAnalyzeParts(parts, research=false, timeoutMs=18000) {
+function satTextTimeout(value=process.env.SAT_TEXT_TIMEOUT_MS){
+  const ms=Number(value);
+  return Number.isSafeInteger(ms)&&ms>0?Math.min(40000,Math.max(1000,ms)):18000;
+}
+async function satAnalyzeParts(parts, research=false, timeoutMs=satTextTimeout()) {
   const {raw,usage} = await requestSatProvider(parts,timeoutMs);
   let parsed;
   try { parsed=satJson(raw);if(!parsed||typeof parsed!=="object"||Array.isArray(parsed))throw Error(); } catch { const error=new Error("SAT invalid structured response");error.satUsage=usage;throw error; }
